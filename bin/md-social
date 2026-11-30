@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+#? md-social — export for Reels, TikTok, Shorts, YouTube and LinkedIn
+#?
+#? Usage: md-social <input> <preset> [options]
+#?        md-social --list
+#?
+#? Re-frames the video to the preset's size, then encodes a clean upload:
+#? H.264 High, yuv420p, BT.709, closed GOP of half a second, 2 B-frames,
+#? AAC 48 kHz stereo, faststart. Adds a silent track if the input has no audio.
+#? Warns if the video is longer than the platform recommends.
+#?
+#? Presets (see presets/social.conf and the README for sources):
+#?   reels, tiktok, shorts, youtube, youtube-60, youtube-4k,
+#?   linkedin-landscape, linkedin-square, linkedin-portrait
+#?
+#? Options:
+#?   --fit <mode>     fill (default): scale and crop to fill the frame
+#?                    pad: fit inside and add bars of --color
+#?                    blur: fit inside over a blurred, enlarged copy
+#?   --color <c>      bar colour for --fit pad (default: black)
+#?   --crf <n>        quality, lower = better (default: 18; capped by the preset's bitrate)
+#?   --out <dir>      output folder (default: next to the input)
+#?   -h, --help       this help
+#?
+#? Example:
+#?   md-social film.mov reels --fit blur
+
+source "$(dirname "$0")/_lib.sh"
+
+conf="$(cd "$(dirname "$0")/.." && pwd)/presets/social.conf"
+list() { grep -vE '^(#|$)' "$conf" | awk '{ printf "  %-20s %sx%s  %s fps\n", $1, $2, $3, $4 }'; exit 0; }
+
+[ $# -ge 1 ] || show_help
+case "$1" in -h|--help) show_help ;; --list) list ;; esac
+[ $# -ge 2 ] || die "usage: md-social <input> <preset>   (md-social --list)"
+input="$1"; preset="$2"; shift 2
+fit=fill; color=black; crf=18; out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --fit) fit="$(arg_value "$@")"; shift 2 ;;
+    --color) color="$(arg_value "$@")"; shift 2 ;;
+    --crf) crf="$(arg_value "$@")"; shift 2 ;;
+    --out) out="$(arg_value "$@")"; shift 2 ;;
+    -h|--help) show_help ;;
+    *) die "unknown option: $1 (see --help)" ;;
+  esac
+done
+
+need_ffmpeg
+[ -f "$input" ] || die "input not found: $input"
+line="$(awk -v p="$preset" '$1 == p' "$conf")"
+[ -n "$line" ] || die "unknown preset: $preset (md-social --list)"
+read -r _ W H FPS KBPS MAXS _ <<EOF
+$line
+EOF
+
+out="${out:-$(dirname "$input")}"
+mkdir -p "$out"
+target="$out/$(stem "$input")-$preset.mp4"
+
+duration="$(ffprobe -v error -show_entries format=duration -of default=nw=1:nk=1 "$input" | cut -d. -f1)"
+if [ -n "$duration" ] && [ "$duration" -gt "$MAXS" ]; then
+  info "warning: the video lasts ${duration}s; $preset recommends up to ${MAXS}s (see presets/social.conf)."
+fi
+
+case "$fit" in
+  fill) graph="[0:v]scale=$W:$H:force_original_aspect_ratio=increase:flags=lanczos,crop=$W:$H,setsar=1[v]" ;;
+  pad)  graph="[0:v]scale=$W:$H:force_original_aspect_ratio=decrease:flags=lanczos,pad=$W:$H:(ow-iw)/2:(oh-ih)/2:color=$color,setsar=1[v]" ;;
+  blur) graph="[0:v]split[a][b];[a]scale=$W:$H:force_original_aspect_ratio=increase,crop=$W:$H,gblur=sigma=40,eq=brightness=-0.08[bg];[b]scale=$W:$H:force_original_aspect_ratio=decrease:flags=lanczos[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1[v]" ;;
+  *) die "--fit must be fill, pad or blur" ;;
+esac
+graph="$graph;[v]fps=$FPS,format=yuv420p[vout]"
+
+abitrate=192k
+case "$preset" in youtube*) abitrate=384k ;; esac # YouTube recommends 384 kbps stereo
+extra_in=()
+amap=(-map 0:a:0 -c:a aac -b:a "$abitrate" -ar 48000 -ac 2)
+if [ -z "$(ffprobe -v error -select_streams a -show_entries stream=index -of csv=p=0 "$input")" ]; then
+  # no audio in the input: add a silent stereo track, the safe default for uploads
+  extra_in=(-f lavfi -i anullsrc=channel_layout=stereo:sample_rate=48000)
+  amap=(-map 1:a:0 -c:a aac -b:a 128k -shortest)
+fi
+
+gop=$(( FPS / 2 ))
+run_ffmpeg -i "$input" ${extra_in[@]+"${extra_in[@]}"} \
+  -filter_complex "$graph" -map "[vout]" "${amap[@]}" \
+  -c:v libx264 -preset slow -profile:v high -crf "$crf" -maxrate "${KBPS}k" -bufsize "$(( KBPS * 2 ))k" \
+  -g "$gop" -bf 2 -flags +cgop -pix_fmt yuv420p \
+  -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv \
+  -movflags +faststart "$target"
+
+info "Done: $target (${W}x${H}, ${FPS} fps)"
