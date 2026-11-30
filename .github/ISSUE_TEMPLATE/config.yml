@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Questions and browser reports
+    url: https://github.com/soylepanke/motion-delivery/discussions
+    about: Tell us how the transparent video test looks in your browser.

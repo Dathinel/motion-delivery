@@ -1,0 +1,16 @@
+name: Platform specs changed
+description: A social platform changed its video limits.
+labels: [presets]
+body:
+  - type: input
+    id: platform
+    attributes:
+      label: Platform and preset
+    validations:
+      required: true
+  - type: textarea
+    id: change
+    attributes:
+      label: What changed, with a link to the official page
+    validations:
+      required: true

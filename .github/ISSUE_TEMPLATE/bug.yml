@@ -1,0 +1,23 @@
+name: Bug report
+description: A script fails or produces a wrong file.
+labels: [bug]
+body:
+  - type: input
+    id: command
+    attributes:
+      label: Command
+      description: e.g. md-alpha logo.mov --width 1280
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: The error, and `ffprobe -v error -show_streams <input>` for the input if you can.
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: OS and ffmpeg version
+      description: Output of `ffmpeg -version | head -1`
