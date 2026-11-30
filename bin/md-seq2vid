@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+#? md-seq2vid — image sequence to video
+#?
+#? Usage: md-seq2vid <sequence> [options]
+#?
+#? <sequence> is a printf pattern ("render_%04d.png") or a quoted glob
+#? ("renders/*.png"). PNG sequences with transparency become ProRes 4444
+#? with alpha; everything else becomes an H.264 MP4. Use --codec to choose.
+#?
+#? Options:
+#?   --fps <n>          frame rate of the sequence (default: 30)
+#?   --codec <c>        auto (default), h264, prores (422 HQ), prores4444
+#?   --crf <n>          H.264 quality (default: 16 — this is a master)
+#?   --start <n>        first frame number for printf patterns (default: auto)
+#?   --out <file>       output file (default: sequence.mp4 / sequence.mov in the same folder)
+#?   -h, --help         this help
+#?
+#? Examples:
+#?   md-seq2vid "render/frame_%04d.png" --fps 25
+#?   md-seq2vid "render/*.png" --codec prores4444
+
+source "$(dirname "$0")/_lib.sh"
+
+[ $# -ge 1 ] || show_help
+case "$1" in -h|--help) show_help ;; esac
+seq="$1"; shift
+fps=30; codec=auto; crf=16; start=""; out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --fps) fps="$(arg_value "$@")"; shift 2 ;;
+    --codec) codec="$(arg_value "$@")"; shift 2 ;;
+    --crf) crf="$(arg_value "$@")"; shift 2 ;;
+    --start) start="$(arg_value "$@")"; shift 2 ;;
+    --out) out="$(arg_value "$@")"; shift 2 ;;
+    -h|--help) show_help ;;
+    *) die "unknown option: $1 (see --help)" ;;
+  esac
+done
+
+need_ffmpeg
+dir="$(dirname "$seq")"
+[ -d "$dir" ] || die "folder not found: $dir"
+
+# first real file of the sequence, to look at it
+case "$seq" in
+  *'*'*) first="$(ls $seq 2>/dev/null | head -n1)" ;;
+  *) first="$(ls "$dir" | grep -E "^$(basename "$seq" | sed -E 's/%0?([0-9]*)d/[0-9]+/; s/\./\\./g')$" | sort | head -n1)"
+     [ -n "$first" ] && first="$dir/$first" ;;
+esac
+[ -n "$first" ] && [ -f "$first" ] || die "no images match: $seq"
+
+if [ "$codec" = auto ]; then
+  if has_alpha "$first"; then codec=prores4444; else codec=h264; fi
+fi
+
+args=()
+while IFS= read -r a; do args+=("$a"); done < <(input_opts "$seq" "$fps")
+[ -n "$out" ] && mkdir -p "$(dirname "$out")"
+if [ -n "$start" ]; then args=(-start_number "$start" "${args[@]}"); fi
+
+case "$codec" in
+  h264)
+    out="${out:-$dir/sequence.mp4}"
+    run_ffmpeg "${args[@]}" -vf "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p" \
+      -c:v libx264 -preset slow -crf "$crf" -movflags +faststart "$out" ;;
+  prores)
+    out="${out:-$dir/sequence.mov}"
+    run_ffmpeg "${args[@]}" -c:v prores_ks -profile:v 3 -pix_fmt yuv422p10le "$out" ;;
+  prores4444)
+    out="${out:-$dir/sequence.mov}"
+    run_ffmpeg "${args[@]}" -c:v prores_ks -profile:v 4 -pix_fmt yuva444p10le -alpha_bits 16 "$out" ;;
+  *) die "unknown codec: $codec (auto, h264, prores, prores4444)" ;;
+esac
+
+info "Done: $out ($codec)"

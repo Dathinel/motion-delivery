@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+#? md-vid2seq — video to image sequence
+#?
+#? Usage: md-vid2seq <input> [options]
+#?
+#? Writes numbered frames (frame_0001.png …). PNG keeps the alpha channel of
+#? transparent sources; JPG is smaller for previews and contact sheets.
+#?
+#? Options:
+#?   --format <f>     png (default) or jpg
+#?   --fps <n>        extract at this rate (default: every frame)
+#?   --from <s>       start time in seconds (default: 0)
+#?   --to <s>         end time in seconds (default: end)
+#?   --width <px>     resize to this width (default: keep)
+#?   --out <dir>      output folder (default: <input name>_frames next to it)
+#?   -h, --help       this help
+#?
+#? Example:
+#?   md-vid2seq logo.mov --from 1 --to 3 --fps 12
+
+source "$(dirname "$0")/_lib.sh"
+
+[ $# -ge 1 ] || show_help
+case "$1" in -h|--help) show_help ;; esac
+input="$1"; shift
+format=png; fps=""; from=""; to=""; width=""; out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --format) format="$(arg_value "$@")"; shift 2 ;;
+    --fps) fps="$(arg_value "$@")"; shift 2 ;;
+    --from) from="$(arg_value "$@")"; shift 2 ;;
+    --to) to="$(arg_value "$@")"; shift 2 ;;
+    --width) width="$(arg_value "$@")"; shift 2 ;;
+    --out) out="$(arg_value "$@")"; shift 2 ;;
+    -h|--help) show_help ;;
+    *) die "unknown option: $1 (see --help)" ;;
+  esac
+done
+
+need_ffmpeg
+[ -f "$input" ] || die "input not found: $input"
+case "$format" in png|jpg) ;; *) die "format must be png or jpg" ;; esac
+out="${out:-$(dirname "$input")/$(stem "$input")_frames}"
+mkdir -p "$out"
+
+filters=()
+[ -n "$fps" ] && filters+=("fps=$fps")
+[ -n "$width" ] && filters+=("scale=$width:-1:flags=lanczos")
+
+args=()
+[ -n "$from" ] && args+=(-ss "$from")
+[ -n "$to" ] && args+=(-to "$to")
+args+=(-i "$input")
+if [ ${#filters[@]} -gt 0 ]; then
+  vf="$(IFS=,; printf '%s' "${filters[*]}")"
+  args+=(-vf "$vf")
+fi
+[ "$format" = jpg ] && args+=(-q:v 2)
+# keep the alpha channel when the source has one
+[ "$format" = png ] && has_alpha "$input" && args+=(-pix_fmt rgba)
+
+run_ffmpeg "${args[@]}" "$out/frame_%04d.$format"
+info "Done: $(ls "$out" | wc -l | tr -d ' ') frames in $out"
