@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+#? md-hero — background / hero loop for the web: MP4 + WebM + poster
+#?
+#? Usage: md-hero <input> [options]
+#?
+#? Makes three files next to each other:
+#?   <name>.mp4         H.264, no audio, faststart (plays while it downloads), yuv420p
+#?   <name>.webm        VP9 (default) or AV1 with --av1, no audio
+#?   <name>-poster.jpg  a still to show before the video plays (and as the fallback)
+#?
+#? Options:
+#?   --width <px>        resize to this width, keeping the aspect ratio (default: keep)
+#?   --fps <n>           change the frame rate (default: keep)
+#?   --crf <n>           H.264 quality, lower = better and heavier (default: 23)
+#?   --webm-crf <n>      VP9/AV1 quality (default: 34 for VP9, 38 for AV1)
+#?   --av1               WebM with AV1 (libsvtav1) instead of VP9
+#?   --poster-at <s>     time of the poster frame in seconds (default: 0)
+#?   --out <dir>         output folder (default: next to the input)
+#?   -h, --help          this help
+#?
+#? Example:
+#?   md-hero render.mov --width 1920 --fps 30
+#?
+#? Then in HTML (WebM first: smaller where supported, MP4 everywhere else):
+#?   <video autoplay muted loop playsinline poster="hero-poster.jpg">
+#?     <source src="hero.webm" type="video/webm">
+#?     <source src="hero.mp4" type="video/mp4">
+#?   </video>
+
+source "$(dirname "$0")/_lib.sh"
+
+[ $# -ge 1 ] || show_help
+case "$1" in -h|--help) show_help ;; esac
+input="$1"; shift
+width=""; fps=""; crf=23; webm_crf=""; av1=0; poster_at=0; out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --width) width="$(arg_value "$@")"; shift 2 ;;
+    --fps) fps="$(arg_value "$@")"; shift 2 ;;
+    --crf) crf="$(arg_value "$@")"; shift 2 ;;
+    --webm-crf) webm_crf="$(arg_value "$@")"; shift 2 ;;
+    --av1) av1=1; shift ;;
+    --poster-at) poster_at="$(arg_value "$@")"; shift 2 ;;
+    --out) out="$(arg_value "$@")"; shift 2 ;;
+    -h|--help) show_help ;;
+    *) die "unknown option: $1 (see --help)" ;;
+  esac
+done
+
+need_ffmpeg
+[ -f "$input" ] || die "input not found: $input"
+out="${out:-$(dirname "$input")}"
+mkdir -p "$out"
+name="$(stem "$input")"
+
+# scale to an even size (H.264 and VP9 need it), optional fps
+vf="scale=${width:--2}:-2:flags=lanczos"
+[ -z "$width" ] && vf="scale=trunc(iw/2)*2:trunc(ih/2)*2"
+[ -n "$fps" ] && vf="$vf,fps=$fps"
+
+run_ffmpeg -i "$input" -an -vf "$vf,format=yuv420p" \
+  -c:v libx264 -preset slow -crf "$crf" -profile:v high -movflags +faststart \
+  "$out/$name.mp4"
+
+if [ "$av1" = 1 ]; then
+  has_encoder libsvtav1 || die "this ffmpeg has no AV1 encoder (libsvtav1). Drop --av1 to use VP9."
+  run_ffmpeg -i "$input" -an -vf "$vf,format=yuv420p" \
+    -c:v libsvtav1 -crf "${webm_crf:-38}" -preset 6 \
+    "$out/$name.webm"
+else
+  run_ffmpeg -i "$input" -an -vf "$vf,format=yuv420p" \
+    -c:v libvpx-vp9 -crf "${webm_crf:-34}" -b:v 0 -row-mt 1 -deadline good -cpu-used 2 \
+    "$out/$name.webm"
+fi
+
+run_ffmpeg -ss "$poster_at" -i "$input" -frames:v 1 -vf "$vf" -q:v 3 "$out/$name-poster.jpg"
+
+info "Done: $out/$name.mp4, $out/$name.webm, $out/$name-poster.jpg"
