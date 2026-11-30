@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+#? md-alpha — transparent video for the web: WebM VP9 + HEVC, both with alpha
+#?
+#? Usage: md-alpha <input> [options]
+#?
+#? <input> is a video with alpha (ProRes 4444, QuickTime Animation, PNG in MOV…)
+#? or an image sequence ("frame_%04d.png" or "frames/*.png").
+#?
+#? Makes, next to each other:
+#?   <name>.webm   VP9 with alpha — Chrome, Edge, Firefox
+#?   <name>.mov    HEVC with alpha — Safari on macOS and iOS (made on macOS only,
+#?                 with Apple's VideoToolbox encoder)
+#?   <name>.html   the <video> snippet, with the sources in the right order
+#?
+#? Options:
+#?   --width <px>          resize (default: keep)
+#?   --fps <n>             frame rate for image sequences (default: 30)
+#?   --crf <n>             VP9 quality, lower = better and heavier (default: 32)
+#?   --hevc-quality <n>    HEVC quality 1–100, higher = better (default: 65)
+#?   --alpha-quality <n>   HEVC alpha quality 0–1 (default: 0.75)
+#?   --no-hevc             only the WebM
+#?   --out <dir>           output folder (default: next to the input)
+#?   -h, --help            this help
+#?
+#? Why both files: no single file keeps its transparency in every browser.
+#? Safari plays WebM but drops the alpha, so the HEVC source must come first;
+#? browsers that cannot play it fall through to the WebM. See the README.
+
+source "$(dirname "$0")/_lib.sh"
+
+[ $# -ge 1 ] || show_help
+case "$1" in -h|--help) show_help ;; esac
+input="$1"; shift
+width=""; fps=30; crf=32; hevc_q=65; alpha_q=0.75; hevc=1; out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --width) width="$(arg_value "$@")"; shift 2 ;;
+    --fps) fps="$(arg_value "$@")"; shift 2 ;;
+    --crf) crf="$(arg_value "$@")"; shift 2 ;;
+    --hevc-quality) hevc_q="$(arg_value "$@")"; shift 2 ;;
+    --alpha-quality) alpha_q="$(arg_value "$@")"; shift 2 ;;
+    --no-hevc) hevc=0; shift ;;
+    --out) out="$(arg_value "$@")"; shift 2 ;;
+    -h|--help) show_help ;;
+    *) die "unknown option: $1 (see --help)" ;;
+  esac
+done
+
+need_ffmpeg
+
+# name and a file to inspect: the input itself, or the first image of a sequence
+case "$input" in
+  *%0*d*|*%d*|*'*'*)
+    name="$(basename "$input" | sed -E 's/[_. -]*(%0?[0-9]*d|\*).*$//')"
+    [ -n "$name" ] || name="sequence"
+    ;;
+  *)
+    [ -f "$input" ] || die "input not found: $input"
+    name="$(stem "$input")"
+    has_alpha "$input" || info "warning: $(probe "$input" pix_fmt) has no alpha channel; the result will be opaque."
+    ;;
+esac
+out="${out:-$(dirname "$input")}"
+mkdir -p "$out"
+
+args=()
+while IFS= read -r a; do args+=("$a"); done < <(input_opts "$input" "$fps")
+scale="scale=trunc(iw/2)*2:trunc(ih/2)*2"
+[ -n "$width" ] && scale="scale=$width:-2:flags=lanczos"
+
+# VP9 with alpha: yuva420p, constant quality. Two passes compress noticeably better.
+log="$(mktemp -d)/vp9"
+for pass in 1 2; do
+  target="$out/$name.webm"; [ "$pass" = 1 ] && target=/dev/null
+  fmt=(); [ "$pass" = 1 ] && fmt=(-f webm)
+  run_ffmpeg "${args[@]}" -an -vf "$scale,format=yuva420p" \
+    -c:v libvpx-vp9 -pix_fmt yuva420p -crf "$crf" -b:v 0 -deadline good -cpu-used 2 \
+    -row-mt 1 -lag-in-frames 25 -pass "$pass" -passlogfile "$log" ${fmt[@]+"${fmt[@]}"} "$target"
+done
+rm -rf "$(dirname "$log")"
+
+# HEVC with alpha: Apple VideoToolbox (macOS). Tagged hvc1 so Safari plays it.
+made_hevc=0
+if [ "$hevc" = 1 ]; then
+  if [ "$(uname)" = Darwin ] && has_encoder hevc_videotoolbox; then
+    if run_ffmpeg "${args[@]}" -an -vf "$scale,premultiply=inplace=1,format=bgra" \
+      -c:v hevc_videotoolbox -alpha_quality "$alpha_q" -q:v "$hevc_q" -tag:v hvc1 \
+      "$out/$name.mov"; then
+      made_hevc=1
+    else
+      # e.g. a virtual machine without the hardware encoder
+      rm -f "$out/$name.mov"
+      info "HEVC encoding failed on this Mac; only the WebM was made."
+    fi
+  else
+    info "Skipping HEVC with alpha: it needs macOS (hevc_videotoolbox). Safari will show the WebM without transparency."
+  fi
+fi
+
+w="$(probe "$out/$name.webm" width)"
+h="$(probe "$out/$name.webm" height)"
+{
+  echo "<!-- Transparent video. HEVC first: Safari plays WebM too, but without the alpha. -->"
+  echo "<video autoplay muted loop playsinline width=\"$w\" height=\"$h\">"
+  [ "$made_hevc" = 1 ] && echo "  <source src=\"$name.mov\" type='video/quicktime; codecs=\"hvc1.1.6.H120.b0\"'>"
+  echo "  <source src=\"$name.webm\" type='video/webm; codecs=\"vp09.00.41.08\"'>"
+  echo "</video>"
+} > "$out/$name.html"
+
+info "Done: $out/$name.webm$([ "$made_hevc" = 1 ] && printf ', %s' "$out/$name.mov"), $out/$name.html"
