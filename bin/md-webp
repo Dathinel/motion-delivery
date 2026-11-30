@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+#? md-webp — animated WebP (much smaller than GIF, full colour, alpha)
+#?
+#? Usage: md-webp <input> [options]
+#?
+#? Uses ffmpeg's own WebP encoder when it has one (libwebp_anim). Otherwise it
+#? extracts PNG frames and joins them with img2webp from Google's WebP tools.
+#?
+#? Options:
+#?   --width <px>      output width (default: 800)
+#?   --fps <n>         frame rate (default: 20)
+#?   --quality <n>     0–100 (default: 75)
+#?   --lossless        lossless instead of lossy
+#?   --loop <n>        0 = forever (default)
+#?   --out <file>      output file (default: <input name>.webp next to it)
+#?   -h, --help        this help
+#?
+#? Needs: ffmpeg, and img2webp if ffmpeg has no WebP encoder
+#?   (macOS: brew install webp · Linux: sudo apt install webp)
+
+source "$(dirname "$0")/_lib.sh"
+
+[ $# -ge 1 ] || show_help
+case "$1" in -h|--help) show_help ;; esac
+input="$1"; shift
+width=800; fps=20; quality=75; lossless=0; loop=0; out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --width) width="$(arg_value "$@")"; shift 2 ;;
+    --fps) fps="$(arg_value "$@")"; shift 2 ;;
+    --quality) quality="$(arg_value "$@")"; shift 2 ;;
+    --lossless) lossless=1; shift ;;
+    --loop) loop="$(arg_value "$@")"; shift 2 ;;
+    --out) out="$(arg_value "$@")"; shift 2 ;;
+    -h|--help) show_help ;;
+    *) die "unknown option: $1 (see --help)" ;;
+  esac
+done
+
+need_ffmpeg
+[ -f "$input" ] || die "input not found: $input"
+out="${out:-$(dirname "$input")/$(stem "$input").webp}"
+mkdir -p "$(dirname "$out")"
+vf="fps=$fps,scale=$width:-1:flags=lanczos"
+
+if has_encoder libwebp_anim; then
+  run_ffmpeg -i "$input" -vf "$vf" -c:v libwebp_anim -lossless "$lossless" -q:v "$quality" -loop "$loop" -an "$out"
+else
+  need img2webp "brew install webp   (Linux: sudo apt install webp)"
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  run_ffmpeg -i "$input" -vf "$vf" "$tmp/f%05d.png"
+  delay=$(( (1000 + fps / 2) / fps ))
+  mode="-lossy"; [ "$lossless" = 1 ] && mode="-lossless"
+  img2webp -loop "$loop" "$mode" -q "$quality" -m 6 -d "$delay" "$tmp"/f*.png -o "$out" >/dev/null
+fi
+
+info "Done: $out"

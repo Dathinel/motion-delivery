@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+#? md-gif — high-quality GIF with its own colour palette
+#?
+#? Usage: md-gif <input> [options]
+#?
+#? Two passes: first it builds the best 256-colour palette for this clip
+#? (palettegen), then it maps every frame to it (paletteuse). Transparent
+#? sources keep their transparency.
+#?
+#? Options:
+#?   --width <px>       output width (default: 800)
+#?   --fps <n>          frame rate (default: 15 — GIF files grow fast)
+#?   --colors <n>       palette size, 2–256 (default: 256)
+#?   --dither <mode>    sierra2_4a (default), bayer, floyd_steinberg or none
+#?   --loop <n>         0 = forever (default), -1 = play once, n = repeat n times
+#?   --out <file>       output file (default: <input name>.gif next to it)
+#?   -h, --help         this help
+#?
+#? Example:
+#?   md-gif demo.mov --width 600 --fps 12
+#?
+#? Tip: for anything longer than a few seconds, md-webp or md-hero are much smaller.
+
+source "$(dirname "$0")/_lib.sh"
+
+[ $# -ge 1 ] || show_help
+case "$1" in -h|--help) show_help ;; esac
+input="$1"; shift
+width=800; fps=15; colors=256; dither=sierra2_4a; loop=0; out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --width) width="$(arg_value "$@")"; shift 2 ;;
+    --fps) fps="$(arg_value "$@")"; shift 2 ;;
+    --colors) colors="$(arg_value "$@")"; shift 2 ;;
+    --dither) dither="$(arg_value "$@")"; shift 2 ;;
+    --loop) loop="$(arg_value "$@")"; shift 2 ;;
+    --out) out="$(arg_value "$@")"; shift 2 ;;
+    -h|--help) show_help ;;
+    *) die "unknown option: $1 (see --help)" ;;
+  esac
+done
+
+need_ffmpeg
+[ -f "$input" ] || die "input not found: $input"
+out="${out:-$(dirname "$input")/$(stem "$input").gif}"
+mkdir -p "$(dirname "$out")"
+
+base="fps=$fps,scale=$width:-1:flags=lanczos"
+if has_alpha "$input"; then
+  # keep transparency: reserve a palette entry for it
+  palette="palettegen=max_colors=$colors:reserve_transparent=1:stats_mode=diff"
+  use="paletteuse=dither=$dither:diff_mode=rectangle:alpha_threshold=128"
+else
+  palette="palettegen=max_colors=$colors:stats_mode=diff"
+  use="paletteuse=dither=$dither:diff_mode=rectangle"
+fi
+
+run_ffmpeg -i "$input" \
+  -filter_complex "[0:v]$base,split[a][b];[a]$palette[p];[b][p]$use" \
+  -loop "$loop" "$out"
+
+info "Done: $out"
