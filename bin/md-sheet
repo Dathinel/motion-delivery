@@ -5,6 +5,8 @@
 #?
 #? Samples the first video stream across its duration into a 4 by 3 grid.
 #? Labels show elapsed time. Empty cells remain black for very short clips.
+#? Requires FFmpeg with drawtext. On macOS: brew install ffmpeg-full
+#? and put "$(brew --prefix ffmpeg-full)/bin" first in PATH.
 #? Default output: <input name>-sheet.png next to the video.
 
 source "$(dirname "$0")/_lib.sh"
@@ -24,6 +26,9 @@ done
 need_ffmpeg
 [ -f "$input" ] || die "input not found: $input"
 [ ! "$input" -ef "$out" ] || die "output must differ from the input"
+# Read the full listing: exiting grep early can trip pipefail on a broken pipe.
+ffmpeg -hide_banner -filters 2>/dev/null | grep -E '[[:space:]]drawtext[[:space:]]' >/dev/null ||
+  die "FFmpeg needs the drawtext filter (see --help)"
 duration="$(probe "$input" duration)"
 if [ -z "$duration" ] || [ "$duration" = N/A ]; then
   duration="$(ffprobe -v error -show_entries format=duration -of default=nw=1:nk=1 "$input")"
